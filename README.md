@@ -13,14 +13,22 @@ Run
 
 What it does
 
-- Measures one-way latency (ns) of cache-coherent message passing between cores
-- Two tests: 1 cache line and 2 consecutive cache lines
-- Results: matrices of median, P90, P95 per core pair (sender row -> receiver column)
+- Measures core-to-core latency (ns) of cache-coherent message passing
+- Prints four matrices per run:
+  - 1-line (round-trip/2) and 1-line (direct one-way)
+  - 2-line (round-trip/2) and 2-line (direct one-way)
+- Each matrix shows median, P90, P95 per sender(row) → receiver(column); diagonal = NA
+  - CSV (--csv) prints three blocks: median_ns, p90_ns, p95_ns
 
 Notes
 
-- By default only physical cores from one CPU package are used
-- TSC-based timing with calibration to nanoseconds; needs invariant TSC for best accuracy
-- Spin loops with `pause`; set CPU affinity for each pair
+- Respects current CPU affinity (taskset/cgroups). Use --package to choose socket; by default only physical cores are used (add --include-ht for SMT)
+
+Examples
+
+- Measure on a subset of CPUs and print text matrices:
+  - `taskset -c 0-7 ./latency_matrix --iterations 20000 --warmup 2000`
+- Include SMT threads on package 0 and export CSV:
+  - `./latency_matrix --package 0 --include-ht --csv`
 
 
