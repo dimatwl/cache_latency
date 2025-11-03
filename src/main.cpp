@@ -272,7 +272,7 @@ std::vector<uint64_t> measureOneWayCycles(const MeasureArgs& args) {
 	// Receiver thread
 	std::thread receiver([&]() {
 		setThreadAffinitySelf(args.cpuReceiver);
-		uint64_t last0 = 0, last1 = 0;
+		uint64_t last0 = 0;
 		shared.ready.store(true, std::memory_order_release);
 		uint64_t seqMax = args.warmup + args.iterations;
 		for (uint64_t seq = 1; seq <= seqMax; ++seq) {
@@ -280,14 +280,12 @@ std::vector<uint64_t> measureOneWayCycles(const MeasureArgs& args) {
 			uint64_t v0;
 			while ((v0 = shared.a2b0.value.load(std::memory_order_acquire)) == last0) cpu_relax();
 			if (args.twoLines) {
-				uint64_t v1;
-				while ((v1 = shared.a2b1.value.load(std::memory_order_acquire)) == last1) cpu_relax();
+				while (shared.a2b1.value.load(std::memory_order_acquire) == last0) cpu_relax();
 			}
 			uint64_t t1 = rdtsc_serialized();
 			uint64_t t0 = v0; // timestamp written by sender
 			if (seq > args.warmup) samples.push_back(t1 - t0);
 			last0 = v0;
-			if (args.twoLines) last1 = v0;
 			// acknowledge to pace the sender
 			shared.b2a0.value.store(seq, std::memory_order_release);
 			if (args.twoLines) shared.b2a1.value.store(seq, std::memory_order_release);
@@ -428,7 +426,9 @@ int main(int argc, char** argv) {
 #endif
 		double nsPerCycle = calibrateNsPerCycle(200, calibCpu);
 		if (!opt.csv) {
-			std::cout << "Using CPUs (package " << (cpus.empty()? -1 : cpus.front().packageId) << ", physical cores " << (!opt.includeHyperthreads) << "):\n";
+			int pkgId = (cpus.empty()? -1 : cpus.front().packageId);
+			std::cout << "Using CPUs (package " << pkgId << ") — selected " << cpuIds.size() 
+			          << " logical CPUs (include-ht=" << (opt.includeHyperthreads ? "true" : "false") << "):\n";
 			for (size_t i = 0; i < cpuIds.size(); ++i) std::cout << (i?", ":"") << cpuIds[i];
 			std::cout << "\n";
 			std::cout << "TSC calibration: " << (1.0/nsPerCycle) << " cycles/ns\n";
