@@ -256,16 +256,68 @@ std::vector<uint64_t> measureRoundTripCycles(const MeasureArgs& args) {
 	return samples;
 }
 
-PairResult summarizeOneWayNs(const std::vector<uint64_t>& roundTripCycles, double nsPerCycle) {
-	if (roundTripCycles.empty()) return {0,0,0};
-	std::vector<uint64_t> v = roundTripCycles;
+// Direct one-way measurement: sender writes timestamp to forward line(s),
+// receiver detects change, reads timestamp, takes its own TSC and computes delta.
+// Ack line(s) are used only for pacing and are not part of the measured path.
+std::vector<uint64_t> measureOneWayCycles(const MeasureArgs& args) {
+	SharedMailbox shared;
+	std::vector<uint64_t> samples;
+	samples.reserve(args.iterations);
+	// Receiver thread
+	std::thread receiver([&]() {
+		setThreadAffinitySelf(args.cpuReceiver);
+		uint64_t last0 = 0, last1 = 0;
+		shared.ready.store(true, std::memory_order_release);
+		uint64_t seqMax = args.warmup + args.iterations;
+		for (uint64_t seq = 1; seq <= seqMax; ++seq) {
+			// wait for new message (timestamp changed)
+			uint64_t v0;
+			while ((v0 = shared.a2b0.value.load(std::memory_order_acquire)) == last0) cpu_relax();
+			if (args.twoLines) {
+				uint64_t v1;
+				while ((v1 = shared.a2b1.value.load(std::memory_order_acquire)) == last1) cpu_relax();
+			}
+			uint64_t t1 = rdtsc_serialized();
+			uint64_t t0 = v0; // timestamp written by sender
+			if (seq > args.warmup) samples.push_back(t1 - t0);
+			last0 = v0;
+			if (args.twoLines) last1 = v0;
+			// acknowledge to pace the sender
+			shared.b2a0.value.store(seq, std::memory_order_release);
+			if (args.twoLines) shared.b2a1.value.store(seq, std::memory_order_release);
+		}
+	});
+	// Sender (publisher)
+	std::thread sender([&]() {
+		setThreadAffinitySelf(args.cpuSender);
+		while (!shared.ready.load(std::memory_order_acquire)) cpu_relax();
+		uint64_t seqMax = args.warmup + args.iterations;
+		for (uint64_t seq = 1; seq <= seqMax; ++seq) {
+			uint64_t t0 = rdtsc_serialized();
+			shared.a2b0.value.store(t0, std::memory_order_release);
+			if (args.twoLines) shared.a2b1.value.store(t0, std::memory_order_release);
+			// wait for receiver ack to pace
+			while (shared.b2a0.value.load(std::memory_order_acquire) != seq) cpu_relax();
+			if (args.twoLines) {
+				while (shared.b2a1.value.load(std::memory_order_acquire) != seq) cpu_relax();
+			}
+		}
+	});
+	receiver.join();
+	sender.join();
+	return samples;
+}
+
+PairResult summarizeCyclesNs(const std::vector<uint64_t>& cycles, double nsPerCycle, long double scale) {
+	if (cycles.empty()) return {0,0,0};
+	std::vector<uint64_t> v = cycles;
 	std::sort(v.begin(), v.end());
 	const size_t n = v.size();
 	auto idx = [&](double p){ return static_cast<size_t>(p * (n - 1)); };
 	uint64_t med = v[idx(0.5)];
 	uint64_t p90 = v[idx(0.90)];
 	uint64_t p95 = v[idx(0.95)];
-	auto toNs = [&](uint64_t cycles){ return static_cast<uint64_t>( (static_cast<long double>(cycles) * nsPerCycle) * 0.5L ); };
+	auto toNs = [&](uint64_t c){ return static_cast<uint64_t>( static_cast<long double>(c) * nsPerCycle * scale ); };
 	return { toNs(med), toNs(p90), toNs(p95) };
 }
 
@@ -363,23 +415,31 @@ int main(int argc, char** argv) {
 			for (size_t i = 0; i < cpuIds.size(); ++i) std::cout << (i?", ":"") << cpuIds[i];
 			std::cout << "\n";
 			std::cout << "TSC calibration: " << (1.0/nsPerCycle) << " cycles/ns\n";
+			std::cout << "Method A: round-trip/2 (ping-pong)\n";
+			std::cout << "Method B: direct one-way (timestamp propagation)\n";
 		}
 
 		const size_t N = cpuIds.size();
-		std::vector<std::vector<PairResult>> mat1(N, std::vector<PairResult>(N));
-		std::vector<std::vector<PairResult>> mat2(N, std::vector<PairResult>(N));
+		std::vector<std::vector<PairResult>> mat1_rt(N, std::vector<PairResult>(N));
+		std::vector<std::vector<PairResult>> mat2_rt(N, std::vector<PairResult>(N));
+		std::vector<std::vector<PairResult>> mat1_direct(N, std::vector<PairResult>(N));
+		std::vector<std::vector<PairResult>> mat2_direct(N, std::vector<PairResult>(N));
 
 		for (size_t i = 0; i < N; ++i) {
 			for (size_t j = 0; j < N; ++j) {
-				if (i == j) { mat1[i][j] = {0,0,0}; mat2[i][j] = {0,0,0}; continue; }
-                MeasureArgs base{ cpuIds[i], cpuIds[j], opt.warmup, opt.iterations, false };
-				// 1-line test
-				auto s1 = measureRoundTripCycles(base);
-				mat1[i][j] = summarizeOneWayNs(s1, nsPerCycle);
-				// 2-line test
+				if (i == j) { mat1_rt[i][j] = {0,0,0}; mat2_rt[i][j] = {0,0,0}; mat1_direct[i][j] = {0,0,0}; mat2_direct[i][j] = {0,0,0}; continue; }
+				MeasureArgs base{ cpuIds[i], cpuIds[j], opt.warmup, opt.iterations, false };
+				// 1-line tests
+				auto s1_rt = measureRoundTripCycles(base);
+				mat1_rt[i][j] = summarizeCyclesNs(s1_rt, nsPerCycle, 0.5L);
+				auto s1_direct = measureOneWayCycles(base);
+				mat1_direct[i][j] = summarizeCyclesNs(s1_direct, nsPerCycle, 1.0L);
+				// 2-line tests
 				base.twoLines = true;
-				auto s2 = measureRoundTripCycles(base);
-				mat2[i][j] = summarizeOneWayNs(s2, nsPerCycle);
+				auto s2_rt = measureRoundTripCycles(base);
+				mat2_rt[i][j] = summarizeCyclesNs(s2_rt, nsPerCycle, 0.5L);
+				auto s2_direct = measureOneWayCycles(base);
+				mat2_direct[i][j] = summarizeCyclesNs(s2_direct, nsPerCycle, 1.0L);
 				if (!opt.csv) {
 					std::cout << "." << std::flush;
 				}
@@ -387,8 +447,10 @@ int main(int argc, char** argv) {
 		}
 		if (!opt.csv) std::cout << "\n";
 
-		printMatrix(cpuIds, mat1, "1-line", opt.csv);
-		printMatrix(cpuIds, mat2, "2-line", opt.csv);
+		printMatrix(cpuIds, mat1_rt, "1-line (round-trip/2)", opt.csv);
+		printMatrix(cpuIds, mat1_direct, "1-line (direct)", opt.csv);
+		printMatrix(cpuIds, mat2_rt, "2-line (round-trip/2)", opt.csv);
+		printMatrix(cpuIds, mat2_direct, "2-line (direct)", opt.csv);
 		return 0;
 	} catch (const std::exception& ex) {
 		std::cerr << "Error: " << ex.what() << "\n";
