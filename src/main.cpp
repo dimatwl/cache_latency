@@ -34,12 +34,11 @@
 namespace {
 
 struct ProgramOptions {
-	uint64_t iterations = 20000;
-	uint64_t warmup = 2000;
-	int package = -1; // -1: auto
-	bool includeHyperthreads = false;
-	int lineSize = 64; // bytes; used only for adjacency intent
-	bool csv = false;
+    uint64_t iterations = 20000;
+    uint64_t warmup = 2000;
+    int package = -1; // -1: auto
+    bool includeHyperthreads = false;
+    bool csv = false;
 };
 
 uint64_t readFileUint(const std::string& path) {
@@ -327,10 +326,9 @@ ProgramOptions parseArgs(int argc, char** argv) {
 		else if (a == "--warmup") { needVal(i); opt.warmup = std::strtoull(argv[++i], nullptr, 10); }
 		else if (a == "--package") { needVal(i); opt.package = std::atoi(argv[++i]); }
 		else if (a == "--include-ht") { opt.includeHyperthreads = true; }
-		else if (a == "--line-size") { needVal(i); opt.lineSize = std::atoi(argv[++i]); }
 		else if (a == "--csv") { opt.csv = true; }
 		else if (a == "-h" || a == "--help") {
-			std::cout << "Usage: " << argv[0] << " [--iterations N] [--warmup N] [--package ID] [--include-ht] [--line-size 64] [--csv]\n";
+            std::cout << "Usage: " << argv[0] << " [--iterations N] [--warmup N] [--package ID] [--include-ht] [--csv]\n";
 			std::exit(0);
 		}
 	}
@@ -342,7 +340,7 @@ ProgramOptions parseArgs(int argc, char** argv) {
 int main(int argc, char** argv) {
 	try {
 		ProgramOptions opt = parseArgs(argc, argv);
-		(void)opt.lineSize; // currently informative; data fields are aligned to 64B
+        
 		// Discover CPUs
 		auto allowed = getAllowedCpusMask();
 		auto cpus = detectTopology(allowed, (opt.package >= 0 ? std::optional<int>(opt.package) : std::nullopt), opt.includeHyperthreads);

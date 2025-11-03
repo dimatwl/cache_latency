@@ -8,7 +8,7 @@ Build
 Run
 
 ```
-./latency_matrix [--iterations N] [--warmup N] [--package ID] [--include-ht] [--line-size 64] [--csv]
+./latency_matrix [--iterations N] [--warmup N] [--package ID] [--include-ht] [--csv]
 ```
 
 What it does
