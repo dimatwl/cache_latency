@@ -63,6 +63,10 @@ struct CpuInfo { int cpuId; int packageId; int coreId; };
 // Define default ordering by cpuId to avoid repeating comparators at call sites
 inline bool operator<(const CpuInfo& a, const CpuInfo& b) { return a.cpuId < b.cpuId; }
 
+// Return the list of logical CPUs allowed for this process by current affinity.
+// Uses sched_getaffinity() to obtain cpu_set_t, then iterates 0.._SC_NPROCESSORS_CONF-1
+// and keeps CPUs for which CPU_ISSET(i, &set) is true (i.e. bit is set in the mask).
+// This honors taskset/cgroups/container constraints and prevents pinning to disallowed CPUs.
 std::vector<int> getAllowedCpusMask() {
 	cpu_set_t set;
 	CPU_ZERO(&set);
@@ -74,6 +78,7 @@ std::vector<int> getAllowedCpusMask() {
 	if (nconf <= 0) throw std::runtime_error("sysconf(_SC_NPROCESSORS_CONF) returned <= 0");
 	std::vector<int> cpus;
 	for (int i = 0; i < nconf; ++i) {
+		// CPU_ISSET tests bit i in cpu_set_t: true means CPU i is allowed by affinity
 		if (CPU_ISSET(i, &set)) cpus.push_back(i);
 	}
 	return cpus;
@@ -92,6 +97,7 @@ std::vector<CpuInfo> detectTopology(const std::vector<int>& allowed, std::option
 	int targetPkg = onlyPackage.has_value() ? *onlyPackage : (infos.empty() ? 0 : infos.front().packageId);
 	// Filter by package
 	std::vector<CpuInfo> pkgInfos;
+	pkgInfos.reserve(infos.size());
 	for (const auto& ci : infos) if (ci.packageId == targetPkg) pkgInfos.push_back(ci);
 	if (pkgInfos.empty()) throw std::runtime_error("No CPUs found for selected package");
 	// Select CPUs: either all logical (includeHyperthreads) or only one per core
@@ -99,14 +105,19 @@ std::vector<CpuInfo> detectTopology(const std::vector<int>& allowed, std::option
 		std::sort(pkgInfos.begin(), pkgInfos.end());
 		return pkgInfos;
 	} else {
-		std::map<int, int> coreToCpu; // coreId -> smallest cpuId
+		// Select physical cores: group logical CPUs by topology core_id within the package.
+		// All SMT/hyperthreads of one physical core share the same core_id in
+		// /sys/devices/system/cpu/cpuN/topology/core_id. For each group we pick
+		// exactly one representative logical CPU (the smallest cpuId) so that the
+		// benchmark uses one thread per physical core and does not include hyperthreads.
+		std::map<int, int> coreToCpu; // maps core_id -> representative (smallest) cpuId
 		for (const auto& ci : pkgInfos) {
 			auto it = coreToCpu.find(ci.coreId);
 			if (it == coreToCpu.end() || ci.cpuId < it->second) coreToCpu[ci.coreId] = ci.cpuId;
 		}
 		std::vector<CpuInfo> phys;
 		phys.reserve(coreToCpu.size());
-		for (const auto& [core, cpu] : coreToCpu) phys.push_back({cpu, targetPkg, core});
+		for (const auto& [core, cpu] : coreToCpu) phys.push_back({cpu, targetPkg, core}); // one logical per physical core
 		std::sort(phys.begin(), phys.end());
 		return phys;
 	}
@@ -200,7 +211,6 @@ struct MeasureArgs {
 	uint64_t warmup;
 	uint64_t iterations;
 	bool twoLines;
-	double nsPerCycle;
 };
 
 std::vector<uint64_t> measureRoundTripCycles(const MeasureArgs& args) {
@@ -364,7 +374,7 @@ int main(int argc, char** argv) {
 		for (size_t i = 0; i < N; ++i) {
 			for (size_t j = 0; j < N; ++j) {
 				if (i == j) { mat1[i][j] = {0,0,0}; mat2[i][j] = {0,0,0}; continue; }
-				MeasureArgs base{ cpuIds[i], cpuIds[j], opt.warmup, opt.iterations, false, nsPerCycle };
+                MeasureArgs base{ cpuIds[i], cpuIds[j], opt.warmup, opt.iterations, false };
 				// 1-line test
 				auto s1 = measureRoundTripCycles(base);
 				mat1[i][j] = summarizeOneWayNs(s1, nsPerCycle);
