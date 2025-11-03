@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <cerrno>
 #include <fcntl.h>
 #include <future>
 #include <iostream>
@@ -41,18 +42,19 @@ struct ProgramOptions {
 	bool csv = false;
 };
 
-[[noreturn]] void die(const char* msg) {
-	std::perror(msg);
-	std::exit(1);
-}
-
 uint64_t readFileUint(const std::string& path) {
 	int fd = ::open(path.c_str(), O_RDONLY);
-	if (fd < 0) die(("open " + path).c_str());
+	if (fd < 0) {
+		int e = errno;
+		throw std::runtime_error("open " + path + ": " + std::string(std::strerror(e)));
+	}
 	char buf[64];
 	ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
 	::close(fd);
-	if (n <= 0) die(("read " + path).c_str());
+	if (n <= 0) {
+		int e = (n < 0 ? errno : 0);
+		throw std::runtime_error("read " + path + (n < 0 ? ": " + std::string(std::strerror(e)) : ": empty"));
+	}
 	buf[n] = '\0';
 	return std::strtoull(buf, nullptr, 10);
 }
@@ -62,9 +64,12 @@ struct CpuInfo { int cpuId; int packageId; int coreId; };
 std::vector<int> getAllowedCpusMask() {
 	cpu_set_t set;
 	CPU_ZERO(&set);
-	if (sched_getaffinity(0, sizeof(set), &set) != 0) die("sched_getaffinity");
+	if (sched_getaffinity(0, sizeof(set), &set) != 0) {
+		int e = errno;
+		throw std::runtime_error(std::string("sched_getaffinity: ") + std::strerror(e));
+	}
 	long nconf = sysconf(_SC_NPROCESSORS_CONF);
-	if (nconf <= 0) die("sysconf _SC_NPROCESSORS_CONF");
+	if (nconf <= 0) throw std::runtime_error("sysconf(_SC_NPROCESSORS_CONF) returned <= 0");
 	std::vector<int> cpus;
 	for (int i = 0; i < nconf; ++i) {
 		if (CPU_ISSET(i, &set)) cpus.push_back(i);
@@ -109,7 +114,10 @@ void setThreadAffinitySelf(int cpuId) {
 	cpu_set_t set;
 	CPU_ZERO(&set);
 	CPU_SET(cpuId, &set);
-	if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0) die("pthread_setaffinity_np");
+	int rc = pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+	if (rc != 0) {
+		throw std::runtime_error(std::string("pthread_setaffinity_np: ") + std::strerror(rc));
+	}
 }
 
 #ifdef __x86_64__
@@ -336,8 +344,7 @@ int main(int argc, char** argv) {
 		setThreadAffinitySelf(calibCpu);
 #ifdef __x86_64__
 		if (!cpuHasInvariantTSC()) {
-			std::cerr << "Error: TSC is not invariant on this system (CPUID 0x80000007 EDX[8] == 0). TSC-based measurement is not allowed.\n";
-			return 1;
+			throw std::runtime_error("TSC is not invariant on this system (CPUID 0x80000007 EDX[8] == 0). TSC-based measurement is not allowed.");
 		}
 #endif
 		double nsPerCycle = calibrateNsPerCycle(200, calibCpu);
