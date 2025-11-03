@@ -60,6 +60,8 @@ uint64_t readFileUint(const std::string& path) {
 }
 
 struct CpuInfo { int cpuId; int packageId; int coreId; };
+// Define default ordering by cpuId to avoid repeating comparators at call sites
+inline bool operator<(const CpuInfo& a, const CpuInfo& b) { return a.cpuId < b.cpuId; }
 
 std::vector<int> getAllowedCpusMask() {
 	cpu_set_t set;
@@ -93,8 +95,8 @@ std::vector<CpuInfo> detectTopology(const std::vector<int>& allowed, std::option
 	for (const auto& ci : infos) if (ci.packageId == targetPkg) pkgInfos.push_back(ci);
 	if (pkgInfos.empty()) throw std::runtime_error("No CPUs found for selected package");
 	// Select CPUs: either all logical (includeHyperthreads) or only one per core
-	if (includeHyperthreads) {
-		std::sort(pkgInfos.begin(), pkgInfos.end(), [](const CpuInfo& a, const CpuInfo& b){ return a.cpuId < b.cpuId; });
+    if (includeHyperthreads) {
+		std::sort(pkgInfos.begin(), pkgInfos.end());
 		return pkgInfos;
 	} else {
 		std::map<int, int> coreToCpu; // coreId -> smallest cpuId
@@ -105,7 +107,7 @@ std::vector<CpuInfo> detectTopology(const std::vector<int>& allowed, std::option
 		std::vector<CpuInfo> phys;
 		phys.reserve(coreToCpu.size());
 		for (const auto& [core, cpu] : coreToCpu) phys.push_back({cpu, targetPkg, core});
-		std::sort(phys.begin(), phys.end(), [](const CpuInfo& a, const CpuInfo& b){ return a.cpuId < b.cpuId; });
+		std::sort(phys.begin(), phys.end());
 		return phys;
 	}
 }
