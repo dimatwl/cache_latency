@@ -184,13 +184,13 @@ struct SharedMailbox {
 	CacheLine64 a2b1; // used only for 2-line test; adjacent
 	CacheLine64 b2a0;
 	CacheLine64 b2a1; // used only for 2-line test; adjacent
-	std::atomic<uint32_t> ready;
+	std::atomic<bool> ready;
 	SharedMailbox() {
 		a2b0.value.store(0, std::memory_order_relaxed);
 		a2b1.value.store(0, std::memory_order_relaxed);
 		b2a0.value.store(0, std::memory_order_relaxed);
 		b2a1.value.store(0, std::memory_order_relaxed);
-		ready.store(0, std::memory_order_relaxed);
+		ready.store(false, std::memory_order_relaxed);
 	}
 };
 
@@ -219,7 +219,7 @@ std::vector<uint64_t> measureRoundTripCycles(const MeasureArgs& args) {
 	// Receiver thread
 	std::thread receiver([&]() {
 		setThreadAffinitySelf(args.cpuReceiver);
-		shared.ready.fetch_add(1, std::memory_order_release);
+		shared.ready.store(true, std::memory_order_release);
 		uint64_t seqMax = args.warmup + args.iterations;
 		for (uint64_t seq = 1; seq <= seqMax; ++seq) {
 			// Wait for sender's message
@@ -236,7 +236,7 @@ std::vector<uint64_t> measureRoundTripCycles(const MeasureArgs& args) {
 	std::thread sender([&]() {
 		setThreadAffinitySelf(args.cpuSender);
 		// wait until receiver announced ready
-		while (shared.ready.load(std::memory_order_acquire) == 0) cpu_relax();
+		while (!shared.ready.load(std::memory_order_acquire)) cpu_relax();
 		uint64_t seqMax = args.warmup + args.iterations;
 		for (uint64_t seq = 1; seq <= seqMax; ++seq) {
 			uint64_t t0 = rdtsc_serialized();
