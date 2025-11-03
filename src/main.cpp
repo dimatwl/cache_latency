@@ -333,8 +333,12 @@ void printMatrix(const std::vector<int>& cpuIds, const std::vector<std::vector<P
 			for (size_t i = 0; i < N; ++i) {
 				std::cout << cpuIds[i];
 				for (size_t j = 0; j < N; ++j) {
-					uint64_t v = (i == j) ? 0 : getter(mat[i][j]);
-					std::cout << "," << v;
+					if (i == j) {
+						std::cout << ",NA";
+					} else {
+						uint64_t v = getter(mat[i][j]);
+						std::cout << "," << v;
+					}
 				}
 				std::cout << "\n";
 			}
@@ -355,10 +359,15 @@ void printMatrix(const std::vector<int>& cpuIds, const std::vector<std::vector<P
 			for (size_t i = 0; i < N; ++i) {
 				std::cout << (cpuIds[i] < 10 ? "  " : (cpuIds[i] < 100 ? " " : "")) << cpuIds[i] << ":";
 				for (size_t j = 0; j < N; ++j) {
-					uint64_t v = (i == j) ? 0 : getter(mat[i][j]);
-					char buf[32];
-					std::snprintf(buf, sizeof(buf), "%6" PRIu64, v);
-					std::cout << " " << buf;
+					if (i == j) {
+						const char* na = "    NA"; // width 6 to align with numbers
+						std::cout << " " << na;
+					} else {
+						uint64_t v = getter(mat[i][j]);
+						char buf[32];
+						std::snprintf(buf, sizeof(buf), "%6" PRIu64, v);
+						std::cout << " " << buf;
+					}
 				}
 				std::cout << "\n";
 			}
@@ -427,6 +436,8 @@ int main(int argc, char** argv) {
 
 		for (size_t i = 0; i < N; ++i) {
 			for (size_t j = 0; j < N; ++j) {
+				// Skip same-core measurements: two threads on one CPU are dominated by scheduling
+				// and local L1 effects, not by inter-core coherence transport; we report NA on diagonal.
 				if (i == j) { mat1_rt[i][j] = {0,0,0}; mat2_rt[i][j] = {0,0,0}; mat1_direct[i][j] = {0,0,0}; mat2_direct[i][j] = {0,0,0}; continue; }
 				MeasureArgs base{ cpuIds[i], cpuIds[j], opt.warmup, opt.iterations, false };
 				// 1-line tests
