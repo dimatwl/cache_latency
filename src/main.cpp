@@ -202,8 +202,6 @@ static inline void cpu_relax() {
 #endif
 }
 
-struct PairResult { uint64_t medianNs; uint64_t p90Ns; uint64_t p95Ns; };
-
 struct MeasureArgs {
 	int cpuSender;
 	int cpuReceiver;
@@ -212,6 +210,14 @@ struct MeasureArgs {
 	bool twoLines;
 };
 
+// Ping-pong round-trip measurement between two CPUs.
+// Sender (cpuSender) publishes increasing seq to A->B cache line(s),
+// receiver (cpuReceiver) waits for the same seq and immediately acknowledges
+// back via B->A line(s). Sender measures cycles between t0 (before publish)
+// and t1 (after receiving ack). Warmup iterations are executed but not
+// recorded. If twoLines=true, both directions use two adjacent cache lines.
+// The returned samples are full round-trip cycles; one-way stats are derived
+// later as round-trip/2.
 std::vector<uint64_t> measureRoundTripCycles(const MeasureArgs& args) {
 	SharedMailbox shared;
 	std::vector<uint64_t> samples;
@@ -308,7 +314,9 @@ std::vector<uint64_t> measureOneWayCycles(const MeasureArgs& args) {
 	return samples;
 }
 
-PairResult summarizeCyclesNs(const std::vector<uint64_t>& cycles, double nsPerCycle, long double scale) {
+struct LatencyStats { uint64_t medianNs; uint64_t p90Ns; uint64_t p95Ns; };
+
+LatencyStats summarizeCyclesNs(const std::vector<uint64_t>& cycles, double nsPerCycle, long double scale) {
 	if (cycles.empty()) return {0,0,0};
 	std::vector<uint64_t> v = cycles;
 	std::sort(v.begin(), v.end());
@@ -321,11 +329,11 @@ PairResult summarizeCyclesNs(const std::vector<uint64_t>& cycles, double nsPerCy
 	return { toNs(med), toNs(p90), toNs(p95) };
 }
 
-void printMatrix(const std::vector<int>& cpuIds, const std::vector<std::vector<PairResult>>& mat, const char* title, bool csv) {
+void printMatrix(const std::vector<int>& cpuIds, const std::vector<std::vector<LatencyStats>>& mat, const char* title, bool csv) {
 	const size_t N = cpuIds.size();
 	if (csv) {
 		// Three CSV blocks: median, p90, p95
-		auto printBlock = [&](auto getter, const char* metric){
+        auto printBlock = [&](auto getter, const char* metric){
 			std::cout << title << "," << metric << "\n";
 			std::cout << "cpu";
 			for (size_t j = 0; j < N; ++j) std::cout << "," << cpuIds[j];
@@ -343,11 +351,11 @@ void printMatrix(const std::vector<int>& cpuIds, const std::vector<std::vector<P
 				std::cout << "\n";
 			}
 		};
-		printBlock([](const PairResult& r){ return r.medianNs; }, "median_ns");
-		printBlock([](const PairResult& r){ return r.p90Ns; }, "p90_ns");
-		printBlock([](const PairResult& r){ return r.p95Ns; }, "p95_ns");
+        printBlock([](const LatencyStats& r){ return r.medianNs; }, "median_ns");
+        printBlock([](const LatencyStats& r){ return r.p90Ns; }, "p90_ns");
+        printBlock([](const LatencyStats& r){ return r.p95Ns; }, "p95_ns");
 	} else {
-		auto printBlock = [&](auto getter, const char* metric){
+        auto printBlock = [&](auto getter, const char* metric){
 			std::cout << "\n" << title << " [" << metric << "] (ns)\n";
 			std::cout << "     ";
 			for (size_t j = 0; j < N; ++j) {
@@ -372,9 +380,9 @@ void printMatrix(const std::vector<int>& cpuIds, const std::vector<std::vector<P
 				std::cout << "\n";
 			}
 		};
-		printBlock([](const PairResult& r){ return r.medianNs; }, "median");
-		printBlock([](const PairResult& r){ return r.p90Ns; }, "p90");
-		printBlock([](const PairResult& r){ return r.p95Ns; }, "p95");
+        printBlock([](const LatencyStats& r){ return r.medianNs; }, "median");
+        printBlock([](const LatencyStats& r){ return r.p90Ns; }, "p90");
+        printBlock([](const LatencyStats& r){ return r.p95Ns; }, "p95");
 	}
 }
 
@@ -429,15 +437,15 @@ int main(int argc, char** argv) {
 		}
 
 		const size_t N = cpuIds.size();
-		std::vector<std::vector<PairResult>> mat1_rt(N, std::vector<PairResult>(N));
-		std::vector<std::vector<PairResult>> mat2_rt(N, std::vector<PairResult>(N));
-		std::vector<std::vector<PairResult>> mat1_direct(N, std::vector<PairResult>(N));
-		std::vector<std::vector<PairResult>> mat2_direct(N, std::vector<PairResult>(N));
+		std::vector<std::vector<LatencyStats>> mat1_rt(N, std::vector<LatencyStats>(N));
+		std::vector<std::vector<LatencyStats>> mat2_rt(N, std::vector<LatencyStats>(N));
+		std::vector<std::vector<LatencyStats>> mat1_direct(N, std::vector<LatencyStats>(N));
+		std::vector<std::vector<LatencyStats>> mat2_direct(N, std::vector<LatencyStats>(N));
 
 		for (size_t i = 0; i < N; ++i) {
 			for (size_t j = 0; j < N; ++j) {
-				// Skip same-core measurements: two threads on one CPU are dominated by scheduling
-				// and local L1 effects, not by inter-core coherence transport; we report NA on diagonal.
+				// Skip same-core measurements: two threads on one CPU are dominated by scheduling,
+				// not by inter-core coherence transport; we report NA on diagonal.
 				if (i == j) { mat1_rt[i][j] = {0,0,0}; mat2_rt[i][j] = {0,0,0}; mat1_direct[i][j] = {0,0,0}; mat2_direct[i][j] = {0,0,0}; continue; }
 				MeasureArgs base{ cpuIds[i], cpuIds[j], opt.warmup, opt.iterations, false };
 				// 1-line tests
